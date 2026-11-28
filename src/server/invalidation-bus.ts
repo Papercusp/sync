@@ -40,6 +40,8 @@ export interface SyncEvent {
   id: number;
   ts: number;
   name: string;
+  /** Server-side delivery scope, independent of the client's query arguments. */
+  scope?: string;
   args?: Record<string, unknown>;
   /** Optional full payload. Absent when oversized (>limit) or unknown —
    *  client falls back to invalidate-then-refetch. */
@@ -64,7 +66,7 @@ export interface ListenSource {
  */
 export type BridgeTarget =
   | string
-  | { name: string; args?: Record<string, unknown> };
+  | { name: string; args?: Record<string, unknown>; scope?: string };
 
 /** Outbound transport: publish a JSON payload to all processes. */
 export interface NotifySink {
@@ -91,6 +93,8 @@ export interface SubscribeHandle {
 }
 
 export interface SubscribeOptions {
+  /** Receive unscoped events and those addressed to this scope. */
+  scope?: string;
   /**
    * Optional per-subscriber interest predicate. Return `false` to skip
    * delivering this event to THIS subscriber; every other subscriber is
@@ -203,7 +207,7 @@ export interface InvalidationBus {
    */
   subscribe(send: (e: SyncEvent) => void, opts?: SubscribeOptions): Promise<SubscribeHandle>;
   /** Events with id > lastEventId still inside the retention window. */
-  backfillSince(lastEventId: number): SyncEvent[];
+  backfillSince(lastEventId: number, scope?: string): SyncEvent[];
   /** Publish an invalidation (or data-bearing update) to all processes. */
   notifyInvalidate(
     name: string,
@@ -284,6 +288,7 @@ interface BridgeCandidate {
   name: string;
   ts: number;
   args?: Record<string, unknown>;
+  scope?: string;
 }
 
 /** A pure explicit invalidate held for its trailing publish: the serialized sink payload. */
@@ -359,6 +364,7 @@ export function createInvalidationBus(
   const subscribers = new Set<{
     send: (e: SyncEvent) => void;
     filter?: (e: SyncEvent) => boolean;
+    scope?: string;
   }>();
   const recentNotifies = new Map<string, number>();
   /**
@@ -415,6 +421,7 @@ export function createInvalidationBus(
     history.push(ev);
     maybePruneHistory();
     for (const s of subscribers) {
+      if (s.scope !== undefined && ev.scope !== undefined && s.scope !== ev.scope) continue;
       try {
         // Drop ONLY on positive knowledge: a predicate that throws, or that
         // returns anything but a literal `false`, delivers the event. See
@@ -479,7 +486,7 @@ export function createInvalidationBus(
     entry.floor = decision.state;
     if (decision.wake) {
       const latest = decision.coalesced.latest.payload;
-      fanout({ id: nextId++, name: latest.name, ts: latest.ts, ...(latest.args !== undefined ? { args: latest.args } : {}) });
+      fanout({ id: nextId++, ...latest });
       return;
     }
     if (decision.dueAt !== null) scheduleWindowFlush(entry, decision.dueAt, () => flushBridge(key));
@@ -528,7 +535,7 @@ export function createInvalidationBus(
     if (decision.wake) {
       cancelWindowTimer(entry);
       const latest = decision.coalesced.latest.payload;
-      fanout({ id: nextId++, name: latest.name, ts: latest.ts, ...(latest.args !== undefined ? { args: latest.args } : {}) });
+      fanout({ id: nextId++, ...latest });
       return;
     }
     if (decision.dueAt !== null) scheduleWindowFlush(entry, decision.dueAt, () => flushBridge(key));
@@ -663,7 +670,8 @@ export function createInvalidationBus(
     for (const target of bridge(parsed.name, ev.args)) {
       const name = typeof target === 'string' ? target : target.name;
       const targetArgs = typeof target === 'string' ? undefined : target.args;
-      const key = `bridge:${parsed.name}|${name}|${targetArgs ? JSON.stringify(targetArgs) : ''}|`;
+      const scope = typeof target === 'string' ? undefined : target.scope;
+      const key = JSON.stringify([parsed.name, name, scope, targetArgs]);
       const targetDedupeWindowMs = opts.bridgedDedupeWindowMs?.(name, parsed.name);
       const effectiveDedupeWindowMs =
         targetDedupeWindowMs === undefined || !Number.isFinite(targetDedupeWindowMs)
@@ -675,7 +683,7 @@ export function createInvalidationBus(
       );
       emitBridgedTarget(
         key,
-        { name, ts: ev.ts, ...(targetArgs !== undefined ? { args: targetArgs } : {}) },
+        { name, ts: ev.ts, ...(targetArgs !== undefined ? { args: targetArgs } : {}), ...(scope !== undefined ? { scope } : {}) },
         effectiveDedupeWindowMs,
         effectiveCoalesceWindowMs,
       );
@@ -702,15 +710,14 @@ export function createInvalidationBus(
     opts?: SubscribeOptions,
   ): Promise<SubscribeHandle> {
     await start();
-    const filter = opts?.filter;
-    const sub = filter !== undefined ? { send, filter } : { send };
+    const sub = { send, filter: opts?.filter, scope: opts?.scope };
     subscribers.add(sub);
     return { send, close: () => void subscribers.delete(sub) };
   }
 
-  function backfillSince(lastEventId: number): SyncEvent[] {
+  function backfillSince(lastEventId: number, scope?: string): SyncEvent[] {
     pruneHistory();
-    return history.filter((e) => e.id > lastEventId);
+    return history.filter(e => e.id > lastEventId && (scope === undefined || e.scope === undefined || scope === e.scope));
   }
 
   function pruneNotifyCache(ts: number): void {
