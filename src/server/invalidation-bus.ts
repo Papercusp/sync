@@ -486,6 +486,7 @@ export function createInvalidationBus(
     entry.floor = decision.state;
     if (decision.wake) {
       const latest = decision.coalesced.latest.payload;
+      // notify-classification: {"id":"libs/generic/sync/src/server/invalidation-bus.ts#<module>/createInvalidationBus/flushBridge:8a1f3d6ba763ee5c66a7:1","classification":"durable","reason":"Deliver the latest held bridge invalidation to eligible subscribers within its coalescing window.","durablePath":"UNVERIFIED requirement: plan:dbos-durability-right-sizing-2026-10-21#P-009","deliveryState":"unverified"}
       fanout({ id: nextId++, ...latest });
       return;
     }
@@ -535,6 +536,7 @@ export function createInvalidationBus(
     if (decision.wake) {
       cancelWindowTimer(entry);
       const latest = decision.coalesced.latest.payload;
+      // notify-classification: {"id":"libs/generic/sync/src/server/invalidation-bus.ts#<module>/createInvalidationBus/emitBridgedTarget:8a1f3d6ba763ee5c66a7:1","classification":"durable","reason":"Deliver the leading bridge invalidation to eligible subscribers with its target scope.","durablePath":"UNVERIFIED requirement: plan:dbos-durability-right-sizing-2026-10-21#P-009","deliveryState":"unverified"}
       fanout({ id: nextId++, ...latest });
       return;
     }
@@ -681,6 +683,7 @@ export function createInvalidationBus(
         opts.bridgedCoalesceWindowMs?.(name, parsed.name),
         bridgeCoalesceWindowMs,
       );
+      // notify-classification: {"id":"libs/generic/sync/src/server/invalidation-bus.ts#<module>/createInvalidationBus/onMessage:c82ce3df7fb143c52234:1","classification":"durable","reason":"Each mapped target needs its scoped invalidation, including the latest update held for trailing delivery.","durablePath":"UNVERIFIED requirement: plan:dbos-durability-right-sizing-2026-10-21#P-009","deliveryState":"unverified"}
       emitBridgedTarget(
         key,
         { name, ts: ev.ts, ...(targetArgs !== undefined ? { args: targetArgs } : {}), ...(scope !== undefined ? { scope } : {}) },
@@ -779,10 +782,12 @@ export function createInvalidationBus(
     // content hash is a byte-identical duplicate, so it is still dropped.
     if (data === undefined) {
       const leading = offerNotify(key, { ts, json: payloadJson }, effDedupeMs);
+      // notify-classification: {"id":"libs/generic/sync/src/server/invalidation-bus.ts#<module>/createInvalidationBus/notifyInvalidate:cea2d27a38c37434bb4f:1","classification":"durable","reason":"Publish the leading invalidation so listeners can refetch after a write even when its caller detaches.","durablePath":"UNVERIFIED requirement: plan:dbos-durability-right-sizing-2026-10-21#P-009","deliveryState":"unverified"}
       if (leading !== null) await publishToSink(leading);
       return;
     }
     if (!shouldFanout(key, ts, effDedupeMs)) return;
+    // notify-classification: {"id":"libs/generic/sync/src/server/invalidation-bus.ts#<module>/createInvalidationBus/notifyInvalidate:afa768fc1ffa5c92dfa1:1","classification":"durable","reason":"Publish the accepted data update to the transport even when its caller detaches.","durablePath":"UNVERIFIED requirement: plan:dbos-durability-right-sizing-2026-10-21#P-009","deliveryState":"unverified"}
     await publishToSink(payloadJson);
   }
 

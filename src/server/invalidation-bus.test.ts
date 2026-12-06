@@ -663,6 +663,45 @@ describe('invalidation-bus', () => {
     await bus.stop();
   });
 
+  it('keeps leading, trailing and replayed bridge events in their delivery scope', async () => {
+    const lb = makeLoopback();
+    const timers = makeTimerHarness();
+    let now = 1000;
+    const query = 'widget.byId';
+    const scopes = ['first', 'second'] as const;
+    const received: Record<(typeof scopes)[number], SyncEvent[]> = { first: [], second: [] };
+    const bus = createInvalidationBus({
+      listen: lb.listen,
+      notify: lb.notify,
+      now: () => now,
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      bridge: (_name, args) => [{ name: query, args: { id: 'shared' }, scope: String(args?.workspace) }],
+    });
+    for (const scope of scopes) {
+      await bus.subscribe(event => received[scope].push(event), { scope, filter: event => event.name === query });
+    }
+    const change = (workspace: string) => lb.deliver(JSON.stringify({ name: 'widget.changed', args: { workspace } }));
+    for (const scope of scopes) change(scope);
+    now = 1100;
+    change('second');
+    now = 1200;
+    change('first');
+    for (const scope of scopes) expect(received[scope].map(event => event.ts)).toEqual([1000]);
+
+    now = 3200;
+    timers.fireAll();
+    for (const scope of scopes) {
+      const events = received[scope];
+      expect(events.map(({ ts, scope: deliveredScope }) => [ts, deliveredScope])).toEqual([
+        [1000, scope], [scope === 'first' ? 1200 : 1100, scope],
+      ]);
+      const replay = bus.backfillSince(events[0]!.id, scope).filter(event => event.name === query);
+      expect(replay).toEqual([events[1]]);
+    }
+    await bus.stop();
+  });
+
   it('keeps source-aware trailing windows independent during a sustained burst', async () => {
     const clock = { t: 1000 };
     const lb = makeLoopback();
@@ -934,7 +973,10 @@ describe('invalidation-bus', () => {
     expect(scoped.map((e) => e.args)).toEqual([{ id: 'a' }, { id: 'b' }]);
   });
 
-  it('stop() drains in-flight notifies before stopping the listen source', async () => {
+  it.each([
+    { kind: 'pure invalidation', data: undefined },
+    { kind: 'data update', data: [{ id: 1 }] },
+  ])('stop() drains an in-flight $kind before stopping the listen source', async ({ data }) => {
     let releaseNotify!: () => void;
     const gate = new Promise<void>((r) => (releaseNotify = r));
     const sent: string[] = [];
@@ -954,13 +996,15 @@ describe('invalidation-bus', () => {
     const bus = createInvalidationBus({ listen, notify });
     await bus.start();
 
-    const pending = bus.notifyInvalidate('q.slow', { k: 1 }); // not awaited
+    let published = false;
+    const pending = bus.notifyInvalidate('q.slow', { k: 1 }, data).then(() => { published = true; });
     let stopped = false;
     const stopping = bus.stop().then(() => {
       stopped = true;
     });
 
     await new Promise((r) => setTimeout(r, 10));
+    expect(published).toBe(false);
     expect(stopped).toBe(false); // still draining
     expect(listenStopped).toBe(false);
 
@@ -968,7 +1012,7 @@ describe('invalidation-bus', () => {
     await Promise.all([pending, stopping]);
     expect(stopped).toBe(true);
     expect(listenStopped).toBe(true);
-    expect(sent).toHaveLength(1); // the in-flight publish completed, not discarded
+    expect(sent.map(json => JSON.parse(json))).toEqual([{ name: 'q.slow', args: { k: 1 }, data }]);
   });
 });
 
